@@ -8,7 +8,7 @@ import (
 	"github.com/ragnoaraknos/Humbugs/internal/model"
 )
 
-func TestCoinsRecentWindow(t *testing.T) {
+func TestCoinsSnapshots(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -22,7 +22,7 @@ func TestCoinsRecentWindow(t *testing.T) {
 	}
 	// Snapshot i holds 100-i, so stock falls over time and order is checkable.
 	for i := range total {
-		snap := model.Snapshot{SKU: sku, CapturedAt: t0.Add(time.Duration(i) * 3 * time.Hour), TotalAvailable: 100 - i}
+		snap := model.Snapshot{SKU: sku, CapturedAt: t0.Add(time.Duration(i) * 3 * time.Hour), TotalAvailable: 100 - i, RawJSON: `{"i":1}`}
 		if err := st.InsertSnapshot(snap); err != nil {
 			t.Fatalf("InsertSnapshot %d: %v", i, err)
 		}
@@ -36,14 +36,16 @@ func TestCoinsRecentWindow(t *testing.T) {
 		t.Fatalf("len(coins) = %d, want 1", len(coins))
 	}
 	c := coins[0]
-	if len(c.Recent) != model.TrendWindow {
-		t.Fatalf("len(Recent) = %d, want %d", len(c.Recent), model.TrendWindow)
+	if len(c.Snapshots) != total {
+		t.Fatalf("len(Snapshots) = %d, want all %d", len(c.Snapshots), total)
 	}
-	// Oldest first: the window is the last TrendWindow of the 8 snapshots.
-	for j, snap := range c.Recent {
-		want := 100 - (total - model.TrendWindow + j)
-		if snap.TotalAvailable != want {
-			t.Errorf("Recent[%d].TotalAvailable = %d, want %d", j, snap.TotalAvailable, want)
+	// Oldest first, and without the raw payload.
+	for j, snap := range c.Snapshots {
+		if want := 100 - j; snap.TotalAvailable != want {
+			t.Errorf("Snapshots[%d].TotalAvailable = %d, want %d", j, snap.TotalAvailable, want)
+		}
+		if snap.RawJSON != "" {
+			t.Errorf("Snapshots[%d].RawJSON = %q, want empty", j, snap.RawJSON)
 		}
 	}
 	if c.Latest == nil || c.Latest.TotalAvailable != 100-(total-1) {
@@ -51,5 +53,17 @@ func TestCoinsRecentWindow(t *testing.T) {
 	}
 	if c.Previous == nil || c.Previous.TotalAvailable != 100-(total-2) {
 		t.Errorf("Previous = %+v, want the second-newest snapshot (total %d)", c.Previous, 100-(total-2))
+	}
+
+	// History keeps the raw payload.
+	hist, err := st.History(sku)
+	if err != nil {
+		t.Fatalf("History: %v", err)
+	}
+	if len(hist) != total {
+		t.Fatalf("len(History) = %d, want %d", len(hist), total)
+	}
+	if hist[0].TotalAvailable != 100 || hist[0].RawJSON != `{"i":1}` {
+		t.Errorf("History[0] = total %d, raw %q; want total 100 with its raw JSON", hist[0].TotalAvailable, hist[0].RawJSON)
 	}
 }
