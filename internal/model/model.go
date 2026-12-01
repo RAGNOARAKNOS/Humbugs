@@ -93,22 +93,92 @@ type Snapshot struct {
 	RawJSON                    string
 }
 
+// UnlimitedQty is the sentinel the Royal Mint puts in a stock quantity to mean
+// "no limit" (seen as BackorderAvailableQuantity 999999). TotalAvailable
+// includes it, so a coin with unlimited backorder reports a total of ~1M.
+const UnlimitedQty = 999_999
+
+// IsUnlimited reports whether a quantity is the Mint's "no limit" sentinel.
+func IsUnlimited(n int) bool { return n >= UnlimitedQty }
+
+// QtyText renders a quantity for display, showing the sentinel as "unlimited".
+func QtyText(n int) string {
+	if IsUnlimited(n) {
+		return "unlimited"
+	}
+	return strconv.Itoa(n)
+}
+
+// finite returns n, or 0 when n is the unlimited sentinel.
+func finite(n int) int {
+	if IsUnlimited(n) {
+		return 0
+	}
+	return n
+}
+
+// components are the quantities that make up TotalAvailable.
+func (s Snapshot) components() [3]int {
+	return [3]int{s.PurchaseAvailableQuantity, s.PreorderAvailableQuantity, s.BackorderAvailableQuantity}
+}
+
+// HasUnlimited reports whether any stock quantity is the unlimited sentinel.
+func (s Snapshot) HasUnlimited() bool {
+	for _, q := range s.components() {
+		if IsUnlimited(q) {
+			return true
+		}
+	}
+	return false
+}
+
+// CountedTotal is TotalAvailable with any unlimited sentinel taken out, so it
+// counts only stock that is real or capped. A sentinel is only subtracted when
+// the total is big enough to include it.
+func (s Snapshot) CountedTotal() int {
+	t := s.TotalAvailable
+	for _, q := range s.components() {
+		if IsUnlimited(q) && t >= q {
+			t -= q
+		}
+	}
+	if t < 0 {
+		return 0
+	}
+	return t
+}
+
+// InStock is the quantity that can be bought and shipped now. The Mint usually
+// sends PurchaseAvailableQuantity as null (decoded as 0), but its totals add up
+// as TotalAvailable = in stock + backorder + preorder, so the in-stock part is
+// derived from the others. An explicit purchase quantity wins if it is larger.
+func (s Snapshot) InStock() int {
+	derived := s.CountedTotal() - finite(s.BackorderAvailableQuantity) - finite(s.PreorderAvailableQuantity)
+	if s.PurchaseAvailableQuantity > derived {
+		derived = s.PurchaseAvailableQuantity
+	}
+	if derived < 0 {
+		return 0
+	}
+	return derived
+}
+
 // Availability summarises whether a coin can currently be obtained, used to
 // drive the dashboard's colour-coded badge.
 type Availability string
 
 const (
-	AvailableToBuy Availability = "available" // purchasable now
+	AvailableToBuy Availability = "available" // in stock, ships now
 	PreorderOnly   Availability = "preorder"  // not yet released, preorder open
-	BackorderOnly  Availability = "backorder" // out of stock, backorder open
+	BackorderOnly  Availability = "backorder" // orderable now, ships later
 	SoldOut        Availability = "soldout"   // nothing available
 )
 
 // Availability derives the buy status from a snapshot's quantities. Preorder
-// (not yet released) takes precedence over backorder (released but out of stock).
+// (not yet released) takes precedence over backorder (orderable, ships later).
 func (s Snapshot) Availability() Availability {
 	switch {
-	case s.PurchaseAvailableQuantity > 0:
+	case s.InStock() > 0:
 		return AvailableToBuy
 	case s.PreorderAvailableQuantity > 0:
 		return PreorderOnly
@@ -143,7 +213,7 @@ func (s Snapshot) RemainingPercent() int {
 	if s.LimitedEditionPresentation <= 0 {
 		return -1
 	}
-	pct := float64(s.TotalAvailable) / float64(s.LimitedEditionPresentation) * 100
+	pct := float64(s.CountedTotal()) / float64(s.LimitedEditionPresentation) * 100
 	if pct < 0 {
 		pct = 0
 	}
@@ -167,15 +237,17 @@ type Coin struct {
 
 // Change reports how a coin's stock moved between the previous scrape and the
 // latest one. Rates are normalised to a per-day basis because the interval
-// between scrapes is not fixed.
+// between scrapes is not fixed. Totals exclude unlimited sentinels, so a
+// backorder flipping to or from "unlimited" doesn't register as a ~1M swing.
 func (c Coin) Change() *Change {
 	if c.Latest == nil || c.Previous == nil {
 		return nil
 	}
 	return &Change{
 		Since:      c.Latest.CapturedAt.Sub(c.Previous.CapturedAt),
-		TotalDelta: c.Latest.TotalAvailable - c.Previous.TotalAvailable,
-		NowTotal:   c.Latest.TotalAvailable,
+		TotalDelta: c.Latest.CountedTotal() - c.Previous.CountedTotal(),
+		NowTotal:   c.Latest.CountedTotal(),
+		Unlimited:  c.Latest.HasUnlimited(),
 		Prev:       c.Previous.Availability(),
 		Now:        c.Latest.Availability(),
 	}
@@ -184,8 +256,9 @@ func (c Coin) Change() *Change {
 // Change is the movement in available stock between two snapshots.
 type Change struct {
 	Since      time.Duration // elapsed time between the two scrapes
-	TotalDelta int           // TotalAvailable now minus previous (negative = stock fell)
-	NowTotal   int           // current TotalAvailable
+	TotalDelta int           // CountedTotal now minus previous (negative = stock fell)
+	NowTotal   int           // current CountedTotal
+	Unlimited  bool          // latest snapshot has an unlimited quantity, so it can't sell out
 	Prev       Availability  // availability at the previous scrape
 	Now        Availability  // availability at the latest scrape
 }
@@ -209,8 +282,12 @@ func (c Change) SoldPerDay() float64 {
 }
 
 // EstSelloutDays projects how many days until stock reaches zero at the current
-// rate of decline, or -1 when stock is not declining or the interval is unknown.
+// rate of decline, or -1 when stock is not declining, the interval is unknown,
+// or some quantity is unlimited (so the coin can't sell out).
 func (c Change) EstSelloutDays() float64 {
+	if c.Unlimited {
+		return -1
+	}
 	s := c.SoldPerDay()
 	if s <= 0 || c.NowTotal <= 0 {
 		return -1

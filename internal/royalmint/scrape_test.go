@@ -63,6 +63,96 @@ func TestParseReaderMissingElement(t *testing.T) {
 	}
 }
 
+// TestParseReaderUnlimited covers the shape live pages actually send: a null
+// purchase quantity, float quantities, and the unlimited backorder sentinel.
+func TestParseReaderUnlimited(t *testing.T) {
+	f, err := os.Open("testdata/product_unlimited.html")
+	if err != nil {
+		t.Fatalf("open fixture: %v", err)
+	}
+	defer f.Close()
+
+	res, err := ParseReader(f)
+	if err != nil {
+		t.Fatalf("ParseReader: %v", err)
+	}
+	ss := res.Product.StockSummary
+	snap := model.Snapshot{
+		LimitedEditionPresentation: int(ss.LimitedEditionPresentation),
+		TotalAvailable:             int(ss.TotalAvailable),
+		BackorderAvailableQuantity: int(ss.BackorderAvailableQuantity),
+		PreorderAvailableQuantity:  int(ss.PreorderAvailableQuantity),
+		PurchaseAvailableQuantity:  int(ss.PurchaseAvailableQuantity),
+	}
+	if snap.PurchaseAvailableQuantity != 0 {
+		t.Errorf("PurchaseAvailableQuantity (null) = %d, want 0", snap.PurchaseAvailableQuantity)
+	}
+	if got := snap.InStock(); got != 1583 {
+		t.Errorf("InStock() = %d, want 1583", got)
+	}
+	if got := snap.CountedTotal(); got != 1583 {
+		t.Errorf("CountedTotal() = %d, want 1583", got)
+	}
+	if !snap.HasUnlimited() {
+		t.Error("HasUnlimited() = false, want true")
+	}
+	if got := snap.Availability(); got != model.AvailableToBuy {
+		t.Errorf("Availability() = %q, want %q", got, model.AvailableToBuy)
+	}
+}
+
+func TestInStock(t *testing.T) {
+	cases := []struct {
+		name string
+		snap model.Snapshot
+		want int
+	}{
+		{"explicit purchase", model.Snapshot{TotalAvailable: 1200, PreorderAvailableQuantity: 50, PurchaseAvailableQuantity: 1150}, 1150},
+		{"derived from total", model.Snapshot{TotalAvailable: 3529, BackorderAvailableQuantity: 3394}, 135},
+		{"backorder only", model.Snapshot{TotalAvailable: 236, BackorderAvailableQuantity: 236}, 0},
+		{"derived minus preorder", model.Snapshot{TotalAvailable: 100, BackorderAvailableQuantity: 30, PreorderAvailableQuantity: 20}, 50},
+		{"unlimited backorder in total", model.Snapshot{TotalAvailable: 1001582, BackorderAvailableQuantity: model.UnlimitedQty}, 1583},
+		{"unlimited backorder not in total", model.Snapshot{TotalAvailable: 1583, BackorderAvailableQuantity: model.UnlimitedQty}, 1583},
+		{"never negative", model.Snapshot{TotalAvailable: 10, BackorderAvailableQuantity: 40}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.snap.InStock(); got != tc.want {
+				t.Errorf("InStock() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCountedTotal(t *testing.T) {
+	cases := []struct {
+		name string
+		snap model.Snapshot
+		want int
+	}{
+		{"no sentinel", model.Snapshot{TotalAvailable: 3529, BackorderAvailableQuantity: 3394}, 3529},
+		{"sentinel in total", model.Snapshot{TotalAvailable: 1001582, BackorderAvailableQuantity: model.UnlimitedQty}, 1583},
+		{"sentinel not in total", model.Snapshot{TotalAvailable: 1583, BackorderAvailableQuantity: model.UnlimitedQty}, 1583},
+		{"only the sentinel", model.Snapshot{TotalAvailable: model.UnlimitedQty, BackorderAvailableQuantity: model.UnlimitedQty}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.snap.CountedTotal(); got != tc.want {
+				t.Errorf("CountedTotal() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestQtyText(t *testing.T) {
+	if got := model.QtyText(model.UnlimitedQty); got != "unlimited" {
+		t.Errorf("QtyText(%d) = %q, want \"unlimited\"", model.UnlimitedQty, got)
+	}
+	if got := model.QtyText(5); got != "5" {
+		t.Errorf("QtyText(5) = %q, want \"5\"", got)
+	}
+}
+
 func TestFlexIntDecoding(t *testing.T) {
 	// The Royal Mint encodes quantities inconsistently; all must parse.
 	const doc = `{"stockSummary":{"TotalAvailable":6252.0,"BackorderAvailableQuantity":"42","PreorderAvailableQuantity":7,"PurchaseAvailableQuantity":null,"LimitedEditionPresentation":12500}}`
@@ -96,6 +186,7 @@ func TestRemainingPercent(t *testing.T) {
 		{"none left", model.Snapshot{TotalAvailable: 0, LimitedEditionPresentation: 100}, 0},
 		{"unknown edition", model.Snapshot{TotalAvailable: 5, LimitedEditionPresentation: 0}, -1},
 		{"caps at 100", model.Snapshot{TotalAvailable: 120, LimitedEditionPresentation: 100}, 100},
+		{"ignores unlimited sentinel", model.Snapshot{TotalAvailable: 1000 + model.UnlimitedQty, BackorderAvailableQuantity: model.UnlimitedQty, LimitedEditionPresentation: 2000}, 50},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,6 +235,30 @@ func TestChange(t *testing.T) {
 	}
 }
 
+func TestChangeUnlimited(t *testing.T) {
+	t0 := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	coin := model.Coin{
+		Previous: &model.Snapshot{CapturedAt: t0, TotalAvailable: 1001600, BackorderAvailableQuantity: model.UnlimitedQty},
+		Latest:   &model.Snapshot{CapturedAt: t0.Add(24 * time.Hour), TotalAvailable: 1001582, BackorderAvailableQuantity: model.UnlimitedQty},
+	}
+	ch := coin.Change()
+	if ch == nil {
+		t.Fatal("Change() = nil, want non-nil")
+	}
+	if ch.TotalDelta != -18 {
+		t.Errorf("TotalDelta = %d, want -18", ch.TotalDelta)
+	}
+	if ch.NowTotal != 1583 {
+		t.Errorf("NowTotal = %d, want 1583 (sentinel excluded)", ch.NowTotal)
+	}
+	if got := ch.EstSelloutDays(); got != -1 {
+		t.Errorf("EstSelloutDays() = %v, want -1 for unlimited stock", got)
+	}
+	if got := ch.SelloutText(); got != "" {
+		t.Errorf("SelloutText() = %q, want empty for unlimited stock", got)
+	}
+}
+
 func TestChangeNoPrevious(t *testing.T) {
 	coin := model.Coin{Latest: &model.Snapshot{TotalAvailable: 100}}
 	if ch := coin.Change(); ch != nil {
@@ -162,6 +277,9 @@ func TestAvailability(t *testing.T) {
 		{"backorder", model.Snapshot{BackorderAvailableQuantity: 5}, model.BackorderOnly},
 		{"preorder beats backorder", model.Snapshot{PreorderAvailableQuantity: 1, BackorderAvailableQuantity: 5}, model.PreorderOnly},
 		{"soldout", model.Snapshot{}, model.SoldOut},
+		{"in stock derived from total", model.Snapshot{TotalAvailable: 3529, BackorderAvailableQuantity: 3394}, model.AvailableToBuy},
+		{"total all backorder", model.Snapshot{TotalAvailable: 236, BackorderAvailableQuantity: 236}, model.BackorderOnly},
+		{"unlimited backorder, none in stock", model.Snapshot{TotalAvailable: model.UnlimitedQty, BackorderAvailableQuantity: model.UnlimitedQty}, model.BackorderOnly},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

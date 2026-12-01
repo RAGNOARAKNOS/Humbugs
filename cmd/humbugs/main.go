@@ -109,10 +109,10 @@ func runScrape(args []string) error {
 		if err := st.InsertSnapshot(snap); err != nil {
 			return err
 		}
-		fmt.Printf("  ✓ %s (%s): buy=%d preorder=%d total=%d\n",
+		fmt.Printf("  ✓ %s (%s): buy=%s preorder=%s backorder=%s total=%d\n",
 			name, res.Product.SKU,
-			snap.PurchaseAvailableQuantity, snap.PreorderAvailableQuantity,
-			snap.TotalAvailable)
+			model.QtyText(snap.InStock()), model.QtyText(snap.PreorderAvailableQuantity),
+			model.QtyText(snap.BackorderAvailableQuantity), snap.CountedTotal())
 	}
 
 	fmt.Printf("scrape complete: %d ok, %d failed\n", len(cfg.Coins)-failures, failures)
@@ -198,16 +198,17 @@ func runList(args []string) error {
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "SKU\tNAME\tSTATUS\tPRICE\tBUY\tTOTAL\tREMAIN\tTREND (since last)\tLAST CHECKED")
+	fmt.Fprintln(tw, "SKU\tNAME\tSTATUS\tPRICE\tBUY\tBACKORDER\tTOTAL\tREMAIN\tTREND (since last)\tLAST CHECKED")
 	for _, c := range coins {
-		status, price, buy, total, remain, trend, last := "no data", "—", "—", "—", "—", "—", "—"
+		status, price, buy, backorder, total, remain, trend, last := "no data", "—", "—", "—", "—", "—", "—", "—"
 		if c.Latest != nil {
 			status = string(c.Latest.Availability())
 			if c.Latest.DisplayPrice != "" {
 				price = c.Latest.DisplayPrice
 			}
-			buy = fmt.Sprintf("%d", c.Latest.PurchaseAvailableQuantity)
-			total = fmt.Sprintf("%d", c.Latest.TotalAvailable)
+			buy = model.QtyText(c.Latest.InStock())
+			backorder = model.QtyText(c.Latest.BackorderAvailableQuantity)
+			total = fmt.Sprintf("%d", c.Latest.CountedTotal())
 			if p := c.Latest.RemainingPercent(); p >= 0 {
 				remain = fmt.Sprintf("%d%%", p)
 			}
@@ -221,8 +222,8 @@ func runList(args []string) error {
 		} else if c.Latest != nil {
 			trend = "first check"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			c.SKU, c.Name, status, price, buy, total, remain, trend, last)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			c.SKU, c.Name, status, price, buy, backorder, total, remain, trend, last)
 	}
 	return tw.Flush()
 }
