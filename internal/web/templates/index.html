@@ -44,7 +44,7 @@
         <th>Coin</th><th>SKU</th><th>Status</th><th class="num">Price</th>
         <th class="num">Buy</th><th class="num">Preorder</th><th class="num">Backorder</th>
         <th>Edition remaining</th>
-        <th>Trend (since last)</th>
+        <th>Trend</th>
         <th>Details</th><th>Last checked</th>
       </tr>
     </thead>
@@ -70,10 +70,10 @@
           {{ $ch := .Change }}
           {{ if $ch }}
             <span class="trend {{ $ch.Direction }}">{{ $ch.DeltaText }}</span>
-            {{ with $ch.RateText }}<div class="sub">{{ . }}</div>{{ end }}
+            {{ with $ch.SinceText }}<div class="sub muted">{{ . }}</div>{{ end }}
+            {{ with $ch.RateText }}<div class="sub">{{ . }}{{ with $ch.WindowText }} <span class="muted">({{ . }})</span>{{ end }}</div>{{ end }}
             {{ with $ch.SelloutText }}<div class="sub">{{ . }}</div>{{ end }}
             {{ if $ch.AvailabilityChanged }}<div class="sub">{{ statusLabel $ch.Prev }} → <span class="badge {{ $ch.Now }}">{{ statusLabel $ch.Now }}</span></div>{{ end }}
-            {{ with $ch.SinceText }}<div class="sub muted">{{ . }}</div>{{ end }}
           {{ else }}<span class="muted">first check</span>{{ end }}
         </td>
         <td class="note">

@@ -198,7 +198,7 @@ func runList(args []string) error {
 	}
 
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "SKU\tNAME\tSTATUS\tPRICE\tBUY\tBACKORDER\tTOTAL\tREMAIN\tTREND (since last)\tLAST CHECKED")
+	fmt.Fprintln(tw, "SKU\tNAME\tSTATUS\tPRICE\tBUY\tBACKORDER\tTOTAL\tREMAIN\tTREND\tLAST CHECKED")
 	for _, c := range coins {
 		status, price, buy, backorder, total, remain, trend, last := "no data", "—", "—", "—", "—", "—", "—", "—"
 		if c.Latest != nil {

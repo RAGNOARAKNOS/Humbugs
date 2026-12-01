@@ -21,12 +21,6 @@ The per-coin history chart currently plots quantities only. The numeric `price`
 is already stored per snapshot, so it could be added as a second axis to spot
 price changes over time alongside stock movement.
 
-## Longer-window trend analysis
-The current trend compares only the latest two snapshots ("since last check").
-A longer window (e.g. average rate over the last 7 days, or since first seen)
-would smooth out noise and give a steadier sell-through estimate. The full
-history is available via `Store.History(sku)`.
-
 ## Dashboard quality-of-life
 - Auto-refresh / "last updated" indicator on the dashboard.
 - Client-side sorting and filtering (e.g. show only buyable, or only scarce).

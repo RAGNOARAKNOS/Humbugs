@@ -4,6 +4,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +106,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return nil
 }
 
-// Coins returns every tracked coin with its most recent snapshot attached.
+// Coins returns every tracked coin with up to model.TrendWindow of its most
+// recent snapshots attached (Recent), the last two also set as Latest and
+// Previous.
 func (s *Store) Coins() ([]model.Coin, error) {
 	rows, err := s.db.Query(`SELECT sku, name, url, first_seen, last_seen FROM coins ORDER BY name`)
 	if err != nil {
@@ -126,27 +129,31 @@ func (s *Store) Coins() ([]model.Coin, error) {
 	}
 
 	for i := range coins {
-		latest, prev, err := s.lastTwo(coins[i].SKU)
+		snaps, err := s.recent(coins[i].SKU, model.TrendWindow)
 		if err != nil {
 			return nil, err
 		}
-		coins[i].Latest = latest
-		coins[i].Previous = prev
+		coins[i].Recent = snaps
+		if n := len(snaps); n > 0 {
+			coins[i].Latest = &snaps[n-1]
+			if n > 1 {
+				coins[i].Previous = &snaps[n-2]
+			}
+		}
 	}
 	return coins, nil
 }
 
-// lastTwo returns the most recent and second-most-recent snapshots for a SKU,
-// either of which may be nil if too few snapshots exist.
-func (s *Store) lastTwo(sku string) (latest, prev *model.Snapshot, err error) {
+// recent returns up to n of the most recent snapshots for a SKU, oldest first.
+func (s *Store) recent(sku string, n int) ([]model.Snapshot, error) {
 	rows, err := s.db.Query(`
 SELECT sku, captured_at, price, limited_edition_presentation, total_available,
        backorder_qty, preorder_qty, purchase_qty,
        COALESCE(status_message,''), COALESCE(shipping_message,''),
        COALESCE(display_price,''), raw_json
-FROM snapshots WHERE sku = ? ORDER BY captured_at DESC LIMIT 2`, sku)
+FROM snapshots WHERE sku = ? ORDER BY captured_at DESC LIMIT ?`, sku, n)
 	if err != nil {
-		return nil, nil, fmt.Errorf("last two snapshots for %q: %w", sku, err)
+		return nil, fmt.Errorf("recent snapshots for %q: %w", sku, err)
 	}
 	defer rows.Close()
 
@@ -154,20 +161,15 @@ FROM snapshots WHERE sku = ? ORDER BY captured_at DESC LIMIT 2`, sku)
 	for rows.Next() {
 		snap, err := scanSnapshot(rows)
 		if err != nil {
-			return nil, nil, fmt.Errorf("scan snapshot: %w", err)
+			return nil, fmt.Errorf("scan snapshot: %w", err)
 		}
 		snaps = append(snaps, *snap)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if len(snaps) > 0 {
-		latest = &snaps[0]
-	}
-	if len(snaps) > 1 {
-		prev = &snaps[1]
-	}
-	return latest, prev, nil
+	slices.Reverse(snaps) // the query is newest first; callers want oldest first
+	return snaps, nil
 }
 
 // History returns all snapshots for a SKU in chronological order.
