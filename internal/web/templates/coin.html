@@ -34,7 +34,7 @@
     {{ with .ShippingMessage }}<span class="muted">· {{ . }}</span>{{ end }}
   </p>
   {{ if ge .RemainingPercent 0 }}
-  <p class="muted">{{ .TotalAvailable }} of {{ .LimitedEditionPresentation }} remaining ({{ .RemainingPercent }}%)</p>
+  <p class="muted">{{ .CountedTotal }} of {{ .LimitedEditionPresentation }} remaining ({{ .RemainingPercent }}%)</p>
   {{ end }}
   {{ end }}
   {{ with .Coin.Change }}
@@ -46,6 +46,9 @@
     {{ if .AvailabilityChanged }} · {{ statusLabel .Prev }} → {{ statusLabel .Now }}{{ end }}
   </p>
   {{ end }}
+  {{ with .Coin.Latest }}{{ if .HasUnlimited }}
+  <p class="muted">Some quantities are unlimited (the Mint reports 999,999). They're left off the chart and out of the total.</p>
+  {{ end }}{{ end }}
   <canvas id="chart" height="120"></canvas>
   <script>
     fetch({{ .APIPath }})
@@ -60,6 +63,7 @@
           data: { labels, datasets: [
             series('purchase_qty', 'Buy available', '#1e8449'),
             series('preorder_qty', 'Preorder', '#b9770e'),
+            series('backorder_qty', 'Backorder', '#7d3c98'),
             series('total_available', 'Total available', '#1a5276'),
           ]},
           options: { responsive: true, interaction: { mode: 'index', intersect: false },

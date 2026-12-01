@@ -30,6 +30,7 @@ func NewServer(st *store.Store) (*Server, error) {
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"statusLabel": statusLabel,
 		"barClass":    barClass,
+		"qty":         model.QtyText,
 	}).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
@@ -117,25 +118,37 @@ func (s *Server) handleAPIHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Quantities are null when they hold the unlimited sentinel, so Chart.js
+	// leaves a gap rather than plotting a ~1M spike. The total excludes them.
 	type point struct {
 		CapturedAt     string  `json:"captured_at"`
 		Price          float64 `json:"price"`
 		TotalAvailable int     `json:"total_available"`
-		PreorderQty    int     `json:"preorder_qty"`
-		PurchaseQty    int     `json:"purchase_qty"`
+		PurchaseQty    *int    `json:"purchase_qty"`
+		PreorderQty    *int    `json:"preorder_qty"`
+		BackorderQty   *int    `json:"backorder_qty"`
 	}
 	out := make([]point, 0, len(snaps))
 	for _, sn := range snaps {
 		out = append(out, point{
 			CapturedAt:     sn.CapturedAt.Format(time.RFC3339),
 			Price:          sn.Price,
-			TotalAvailable: sn.TotalAvailable,
-			PreorderQty:    sn.PreorderAvailableQuantity,
-			PurchaseQty:    sn.PurchaseAvailableQuantity,
+			TotalAvailable: sn.CountedTotal(),
+			PurchaseQty:    qtyOrNil(sn.InStock()),
+			PreorderQty:    qtyOrNil(sn.PreorderAvailableQuantity),
+			BackorderQty:   qtyOrNil(sn.BackorderAvailableQuantity),
 		})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
+}
+
+// qtyOrNil returns nil for the unlimited sentinel, which encodes as JSON null.
+func qtyOrNil(n int) *int {
+	if model.IsUnlimited(n) {
+		return nil
+	}
+	return &n
 }
 
 // sortByActionability orders coins so the ones worth acting on come first:

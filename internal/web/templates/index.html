@@ -42,7 +42,7 @@
     <thead>
       <tr>
         <th>Coin</th><th>SKU</th><th>Status</th><th class="num">Price</th>
-        <th class="num">Buy</th><th class="num">Preorder</th>
+        <th class="num">Buy</th><th class="num">Preorder</th><th class="num">Backorder</th>
         <th>Edition remaining</th>
         <th>Trend (since last)</th>
         <th>Details</th><th>Last checked</th>
@@ -56,13 +56,14 @@
         {{ if .Latest }}
         <td><span class="badge {{ .Latest.Availability }}">{{ statusLabel .Latest.Availability }}</span></td>
         <td class="num">{{ with .Latest.DisplayPrice }}{{ . }}{{ else }}—{{ end }}</td>
-        <td class="num">{{ .Latest.PurchaseAvailableQuantity }}</td>
-        <td class="num">{{ .Latest.PreorderAvailableQuantity }}</td>
+        <td class="num">{{ qty .Latest.InStock }}</td>
+        <td class="num">{{ qty .Latest.PreorderAvailableQuantity }}</td>
+        <td class="num">{{ qty .Latest.BackorderAvailableQuantity }}</td>
         <td>
           {{ $pct := .Latest.RemainingPercent }}
           {{ if ge $pct 0 }}
           <span class="bar {{ barClass $pct }}"><span style="width: {{ $pct }}%"></span></span>
-          <span class="barlabel">{{ .Latest.TotalAvailable }} / {{ .Latest.LimitedEditionPresentation }} ({{ $pct }}%)</span>
+          <span class="barlabel">{{ .Latest.CountedTotal }} /{{ .Latest.LimitedEditionPresentation }} ({{ $pct }}%)</span>
           {{ else }}<span class="muted">—</span>{{ end }}
         </td>
         <td>
@@ -83,7 +84,7 @@
         {{ else }}
         <td><span class="badge unknown">no data</span></td>
         <td class="num muted">—</td><td class="num muted">—</td>
-        <td class="num muted">—</td><td class="muted">—</td>
+        <td class="num muted">—</td><td class="num muted">—</td><td class="muted">—</td>
         <td class="muted">—</td><td class="muted">—</td><td class="muted">—</td>
         {{ end }}
       </tr>
