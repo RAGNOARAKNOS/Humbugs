@@ -133,8 +133,9 @@ To also keep a log of each run, point the task at `cmd` and redirect output:
 humbugs list --db C:\Humbugs\humbugs.db
 ```
 
-You should see updated "Last checked" times, and a few hours later the **Trend**
-column will start showing movement since the previous run.
+You should see updated "Last checked" times. From the second run, the **Trend**
+column shows a per-day rate fitted over the history so far (weighted towards the
+last day), along with the movement since the previous run.
 
 Keep the cadence modest (every 3 hours is fine) to be polite to the Mint's
 servers; Humbugs already pauses between requests and identifies itself via a

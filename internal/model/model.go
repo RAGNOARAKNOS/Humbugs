@@ -223,13 +223,12 @@ func (s Snapshot) RemainingPercent() int {
 	return int(pct + 0.5)
 }
 
-// TrendWindow is how many of a coin's most recent snapshots the trend rate is
-// fitted over.
-const TrendWindow = 6
+// TrendHalfLife sets how fast older snapshots lose influence on the trend rate:
+// a snapshot this much older than the latest counts half as much.
+const TrendHalfLife = 24 * time.Hour
 
-// Coin is a tracked coin together with its most recent snapshots (if any), so
-// movement since the previous scrape and the trend over several scrapes can be
-// reported.
+// Coin is a tracked coin together with its snapshots (if any), so movement
+// since the previous scrape and the trend over its history can be reported.
 type Coin struct {
 	SKU       string
 	Name      string
@@ -238,25 +237,26 @@ type Coin struct {
 	LastSeen  time.Time
 	Latest    *Snapshot
 	Previous  *Snapshot
-	// Recent holds up to TrendWindow of the most recent snapshots, oldest
-	// first. Latest and Previous are its last two entries.
-	Recent []Snapshot
+	// Snapshots holds every snapshot, oldest first, loaded without RawJSON.
+	// Latest and Previous are its last two entries.
+	Snapshots []Snapshot
 }
 
 // Change reports how a coin's stock moved. The delta and the availability
 // transition compare the previous scrape with the latest one. The rate (and so
-// the sell-out estimate) is a least-squares fit over up to TrendWindow recent
-// snapshots, which damps a single noisy reading. Rates are normalised to a
-// per-day basis because the interval between scrapes is not fixed. Totals
-// exclude unlimited sentinels, so a backorder flipping to or from "unlimited"
-// doesn't register as a ~1M swing.
+// the direction and the sell-out estimate) is a least-squares fit over every
+// snapshot, weighted so that each counts half as much per TrendHalfLife of age:
+// all history contributes, but recent sales dominate and an old launch rush or
+// restock fades. Rates are normalised to a per-day basis because the interval
+// between scrapes is not fixed. Totals exclude unlimited sentinels, so a
+// backorder flipping to or from "unlimited" doesn't register as a ~1M swing.
 func (c Coin) Change() *Change {
 	if c.Latest == nil || c.Previous == nil {
 		return nil
 	}
-	window := c.Recent
-	if len(window) < 2 {
-		window = []Snapshot{*c.Previous, *c.Latest}
+	snaps := c.Snapshots
+	if len(snaps) < 2 {
+		snaps = []Snapshot{*c.Previous, *c.Latest}
 	}
 	return &Change{
 		Since:      c.Latest.CapturedAt.Sub(c.Previous.CapturedAt),
@@ -265,35 +265,42 @@ func (c Coin) Change() *Change {
 		Unlimited:  c.Latest.HasUnlimited(),
 		Prev:       c.Previous.Availability(),
 		Now:        c.Latest.Availability(),
-		Window:     len(window),
-		Span:       window[len(window)-1].CapturedAt.Sub(window[0].CapturedAt),
-		Rate:       trendRate(window),
+		Points:     len(snaps),
+		Span:       snaps[len(snaps)-1].CapturedAt.Sub(snaps[0].CapturedAt),
+		Rate:       trendRate(snaps, TrendHalfLife),
 	}
 }
 
-// trendRate fits a least-squares line through the snapshots' CountedTotal
-// against time and returns its slope per day. It returns 0 for fewer than two
-// snapshots or when they all share one timestamp.
-func trendRate(snaps []Snapshot) float64 {
+// trendRate fits a weighted least-squares line through the snapshots'
+// CountedTotal against time and returns its slope per day. The snapshots are
+// oldest first, and each one's weight halves for every halfLife it is older
+// than the last. With two snapshots the weights cancel out and the slope is the
+// rate between them. It returns 0 for fewer than two snapshots or when they all
+// share one timestamp.
+func trendRate(snaps []Snapshot, halfLife time.Duration) float64 {
 	n := len(snaps)
 	if n < 2 {
 		return 0
 	}
-	t0 := snaps[0].CapturedAt
+	tLast := snaps[n-1].CapturedAt
 	xs := make([]float64, n)
-	var xMean, yMean float64
+	ws := make([]float64, n)
+	var wSum, xMean, yMean float64
 	for i, s := range snaps {
-		xs[i] = s.CapturedAt.Sub(t0).Hours()
-		xMean += xs[i]
-		yMean += float64(s.CountedTotal())
+		age := tLast.Sub(s.CapturedAt).Hours()
+		xs[i] = -age
+		ws[i] = math.Exp2(-age / halfLife.Hours())
+		wSum += ws[i]
+		xMean += ws[i] * xs[i]
+		yMean += ws[i] * float64(s.CountedTotal())
 	}
-	xMean /= float64(n)
-	yMean /= float64(n)
+	xMean /= wSum
+	yMean /= wSum
 	var sxy, sxx float64
 	for i, s := range snaps {
 		dx := xs[i] - xMean
-		sxy += dx * (float64(s.CountedTotal()) - yMean)
-		sxx += dx * dx
+		sxy += ws[i] * dx * (float64(s.CountedTotal()) - yMean)
+		sxx += ws[i] * dx * dx
 	}
 	if sxx == 0 {
 		return 0
@@ -302,7 +309,7 @@ func trendRate(snaps []Snapshot) float64 {
 }
 
 // Change is the movement in available stock: the delta between the latest two
-// snapshots and the trend rate over a window of recent ones.
+// snapshots and the weighted trend rate over all of them.
 type Change struct {
 	Since      time.Duration // elapsed time between the previous and latest scrapes
 	TotalDelta int           // CountedTotal now minus previous (negative = stock fell)
@@ -310,13 +317,13 @@ type Change struct {
 	Unlimited  bool          // latest snapshot has an unlimited quantity, so it can't sell out
 	Prev       Availability  // availability at the previous scrape
 	Now        Availability  // availability at the latest scrape
-	Window     int           // number of snapshots the rate is fitted over
-	Span       time.Duration // time from the oldest to the latest snapshot in the window
-	Rate       float64       // least-squares slope of CountedTotal over the window, per day
+	Points     int           // number of snapshots the rate is fitted over
+	Span       time.Duration // time from the oldest to the latest snapshot fitted
+	Rate       float64       // weighted least-squares slope of CountedTotal, per day
 }
 
-// PerDay is the signed trend rate of available stock per 24 hours, fitted over
-// the window. It is 0 when the window has no time span.
+// PerDay is the signed trend rate of available stock per 24 hours. It is 0
+// when the fitted snapshots have no time span.
 func (c Change) PerDay() float64 {
 	if c.Span <= 0 {
 		return 0
@@ -334,8 +341,8 @@ func (c Change) SoldPerDay() float64 {
 }
 
 // EstSelloutDays projects how many days until stock reaches zero at the trend
-// rate of decline, or -1 when stock is not declining, the window has no span,
-// or some quantity is unlimited (so the coin can't sell out).
+// rate of decline, or -1 when stock is not declining, the fit has no span, or
+// some quantity is unlimited (so the coin can't sell out).
 func (c Change) EstSelloutDays() float64 {
 	if c.Unlimited {
 		return -1
@@ -350,19 +357,36 @@ func (c Change) EstSelloutDays() float64 {
 // AvailabilityChanged reports whether the buy status changed between scrapes.
 func (c Change) AvailabilityChanged() bool { return c.Prev != c.Now }
 
-// Direction is "down", "up", or "flat" — used to colour the trend in the UI.
-func (c Change) Direction() string {
+// trendSign is -1 when the trend rate is falling, +1 when it is rising, and 0
+// when it rounds to under 1/day or the fit has no time span.
+func (c Change) trendSign() int {
+	p := c.PerDay()
 	switch {
-	case c.TotalDelta < 0:
+	case math.Abs(p) < 0.5:
+		return 0
+	case p < 0:
+		return -1
+	default:
+		return 1
+	}
+}
+
+// Direction is "down", "up", or "flat", used to colour the trend in the UI. It
+// follows the trend rate, not the latest delta, so a coin that is selling
+// slowly still reads "down" when nothing sold since the last check.
+func (c Change) Direction() string {
+	switch c.trendSign() {
+	case -1:
 		return "down"
-	case c.TotalDelta > 0:
+	case 1:
 		return "up"
 	default:
 		return "flat"
 	}
 }
 
-// DeltaText renders the raw movement, e.g. "▼ 312", "▲ 50", or "no change".
+// DeltaText renders the movement since the last check, e.g. "▼ 312", "▲ 50",
+// or "no change".
 func (c Change) DeltaText() string {
 	switch {
 	case c.TotalDelta < 0:
@@ -374,34 +398,30 @@ func (c Change) DeltaText() string {
 	}
 }
 
-// RateText renders the signed per-day trend rate, e.g. "≈−740/day" or
-// "≈+50/day", or "" when negligible or the window has no time span. It is
-// signed because the trend can run the other way to the latest delta (a
-// restock after a run of sales).
-func (c Change) RateText() string {
-	if c.Span <= 0 {
-		return ""
+// TrendText renders the trend rate with its direction, e.g. "▼ ≈740/day" or
+// "▲ ≈50/day", or "steady" when it rounds to under 1/day or the fit has no time
+// span. It can run the other way to the latest delta (a restock after a run of
+// sales).
+func (c Change) TrendText() string {
+	r := int(math.Abs(c.PerDay()) + 0.5)
+	switch c.trendSign() {
+	case -1:
+		return fmt.Sprintf("▼ ≈%d/day", r)
+	case 1:
+		return fmt.Sprintf("▲ ≈%d/day", r)
+	default:
+		return "steady"
 	}
-	p := c.PerDay()
-	r := math.Abs(p)
-	if r < 0.5 {
-		return ""
-	}
-	sign := "+"
-	if p < 0 {
-		sign = "−"
-	}
-	return fmt.Sprintf("≈%s%d/day", sign, int(r+0.5))
 }
 
-// WindowText describes the window the rate is fitted over, e.g.
-// "6 updates, 18h". It is "" for a two-snapshot window, where the rate is just
-// the rate since the last check.
-func (c Change) WindowText() string {
-	if c.Window < 3 || c.Span <= 0 {
+// BasisText describes what the trend rate is fitted over, e.g.
+// "weighted over 11 updates, 4h". It is "" for a two-snapshot fit, where the
+// rate is just the rate since the last check.
+func (c Change) BasisText() string {
+	if c.Points < 3 || c.Span <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d updates, %s", c.Window, durationText(c.Span))
+	return fmt.Sprintf("weighted over %d updates, %s", c.Points, durationText(c.Span))
 }
 
 // SelloutText renders the projected time to sell out, or "" if not declining.
@@ -441,17 +461,17 @@ func durationText(d time.Duration) string {
 	}
 }
 
-// Summary is a one-line trend description for CLI output.
+// Summary is a one-line trend description for CLI output, e.g.
+// "▼ ≈232/day (weighted over 4 updates, 18h), ≈4d to sell out, last check ▼ 80".
 func (c Change) Summary() string {
-	parts := []string{c.DeltaText()}
-	if r := c.RateText(); r != "" {
-		if w := c.WindowText(); w != "" {
-			r += " (" + w + ")"
-		}
-		parts = append(parts, r)
+	trend := c.TrendText()
+	if b := c.BasisText(); b != "" {
+		trend += " (" + b + ")"
 	}
+	parts := []string{trend}
 	if s := c.SelloutText(); s != "" {
 		parts = append(parts, s)
 	}
+	parts = append(parts, "last check "+c.DeltaText())
 	return strings.Join(parts, ", ")
 }

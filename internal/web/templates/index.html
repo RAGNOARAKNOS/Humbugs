@@ -69,10 +69,10 @@
         <td>
           {{ $ch := .Change }}
           {{ if $ch }}
-            <span class="trend {{ $ch.Direction }}">{{ $ch.DeltaText }}</span>
-            {{ with $ch.SinceText }}<div class="sub muted">{{ . }}</div>{{ end }}
-            {{ with $ch.RateText }}<div class="sub">{{ . }}{{ with $ch.WindowText }} <span class="muted">({{ . }})</span>{{ end }}</div>{{ end }}
+            <span class="trend {{ $ch.Direction }}">{{ $ch.TrendText }}</span>
+            {{ with $ch.BasisText }}<div class="sub muted">{{ . }}</div>{{ end }}
             {{ with $ch.SelloutText }}<div class="sub">{{ . }}</div>{{ end }}
+            <div class="sub muted">last check{{ with $ch.SinceText }} ({{ . }}){{ end }}: {{ $ch.DeltaText }}</div>
             {{ if $ch.AvailabilityChanged }}<div class="sub">{{ statusLabel $ch.Prev }} → <span class="badge {{ $ch.Now }}">{{ statusLabel $ch.Now }}</span></div>{{ end }}
           {{ else }}<span class="muted">first check</span>{{ end }}
         </td>

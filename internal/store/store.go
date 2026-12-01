@@ -4,7 +4,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -106,9 +105,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return nil
 }
 
-// Coins returns every tracked coin with up to model.TrendWindow of its most
-// recent snapshots attached (Recent), the last two also set as Latest and
-// Previous.
+// Coins returns every tracked coin with all of its snapshots attached
+// (Snapshots, oldest first, without RawJSON), the last two also set as Latest
+// and Previous.
 func (s *Store) Coins() ([]model.Coin, error) {
 	rows, err := s.db.Query(`SELECT sku, name, url, first_seen, last_seen FROM coins ORDER BY name`)
 	if err != nil {
@@ -129,11 +128,11 @@ func (s *Store) Coins() ([]model.Coin, error) {
 	}
 
 	for i := range coins {
-		snaps, err := s.recent(coins[i].SKU, model.TrendWindow)
+		snaps, err := s.snapshots(coins[i].SKU, false)
 		if err != nil {
 			return nil, err
 		}
-		coins[i].Recent = snaps
+		coins[i].Snapshots = snaps
 		if n := len(snaps); n > 0 {
 			coins[i].Latest = &snaps[n-1]
 			if n > 1 {
@@ -144,44 +143,27 @@ func (s *Store) Coins() ([]model.Coin, error) {
 	return coins, nil
 }
 
-// recent returns up to n of the most recent snapshots for a SKU, oldest first.
-func (s *Store) recent(sku string, n int) ([]model.Snapshot, error) {
-	rows, err := s.db.Query(`
-SELECT sku, captured_at, price, limited_edition_presentation, total_available,
-       backorder_qty, preorder_qty, purchase_qty,
-       COALESCE(status_message,''), COALESCE(shipping_message,''),
-       COALESCE(display_price,''), raw_json
-FROM snapshots WHERE sku = ? ORDER BY captured_at DESC LIMIT ?`, sku, n)
-	if err != nil {
-		return nil, fmt.Errorf("recent snapshots for %q: %w", sku, err)
-	}
-	defer rows.Close()
-
-	var snaps []model.Snapshot
-	for rows.Next() {
-		snap, err := scanSnapshot(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan snapshot: %w", err)
-		}
-		snaps = append(snaps, *snap)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.Reverse(snaps) // the query is newest first; callers want oldest first
-	return snaps, nil
-}
-
 // History returns all snapshots for a SKU in chronological order.
 func (s *Store) History(sku string) ([]model.Snapshot, error) {
+	return s.snapshots(sku, true)
+}
+
+// snapshots returns every snapshot for a SKU, oldest first. Unless withRaw is
+// set, RawJSON is left empty: it averages tens of KB per snapshot, and the
+// trend only needs the modelled columns.
+func (s *Store) snapshots(sku string, withRaw bool) ([]model.Snapshot, error) {
+	rawCol := "''"
+	if withRaw {
+		rawCol = "raw_json"
+	}
 	rows, err := s.db.Query(`
 SELECT sku, captured_at, price, limited_edition_presentation, total_available,
        backorder_qty, preorder_qty, purchase_qty,
        COALESCE(status_message,''), COALESCE(shipping_message,''),
-       COALESCE(display_price,''), raw_json
+       COALESCE(display_price,''), `+rawCol+`
 FROM snapshots WHERE sku = ? ORDER BY captured_at ASC`, sku)
 	if err != nil {
-		return nil, fmt.Errorf("query history for %q: %w", sku, err)
+		return nil, fmt.Errorf("query snapshots for %q: %w", sku, err)
 	}
 	defer rows.Close()
 
