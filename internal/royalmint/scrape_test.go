@@ -224,8 +224,12 @@ func TestChange(t *testing.T) {
 	if got := ch.DeltaText(); got != "▼ 120" {
 		t.Errorf("DeltaText() = %q, want \"▼ 120\"", got)
 	}
-	if got := ch.RateText(); got != "≈240/day" {
-		t.Errorf("RateText() = %q, want \"≈240/day\"", got)
+	if got := ch.RateText(); got != "≈−240/day" {
+		t.Errorf("RateText() = %q, want \"≈−240/day\"", got)
+	}
+	// A two-snapshot window adds nothing beyond "since last", so no label.
+	if got := ch.WindowText(); got != "" {
+		t.Errorf("WindowText() = %q, want empty for a two-snapshot window", got)
 	}
 	if !ch.AvailabilityChanged() {
 		t.Error("AvailabilityChanged() = false, want true (available → backorder)")
@@ -263,6 +267,87 @@ func TestChangeNoPrevious(t *testing.T) {
 	coin := model.Coin{Latest: &model.Snapshot{TotalAvailable: 100}}
 	if ch := coin.Change(); ch != nil {
 		t.Errorf("Change() = %+v, want nil when no previous snapshot", ch)
+	}
+}
+
+// windowCoin builds a Coin whose Recent holds one snapshot per total, spaced
+// step apart from t0, with Latest and Previous pointing at the last two, as
+// store.Coins does.
+func windowCoin(t0 time.Time, step time.Duration, totals ...int) model.Coin {
+	snaps := make([]model.Snapshot, len(totals))
+	for i, total := range totals {
+		snaps[i] = model.Snapshot{CapturedAt: t0.Add(time.Duration(i) * step), TotalAvailable: total, BackorderAvailableQuantity: total}
+	}
+	n := len(snaps)
+	return model.Coin{Recent: snaps, Latest: &snaps[n-1], Previous: &snaps[n-2]}
+}
+
+func TestChangeWindow(t *testing.T) {
+	t0 := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	ch := windowCoin(t0, 6*time.Hour, 1000, 940, 900, 820).Change()
+	if ch == nil {
+		t.Fatal("Change() = nil, want non-nil")
+	}
+	// The delta still compares only the latest two snapshots.
+	if ch.TotalDelta != -80 {
+		t.Errorf("TotalDelta = %d, want -80", ch.TotalDelta)
+	}
+	if ch.Window != 4 {
+		t.Errorf("Window = %d, want 4", ch.Window)
+	}
+	if ch.Span != 18*time.Hour {
+		t.Errorf("Span = %v, want 18h", ch.Span)
+	}
+	// Least squares over x = 0,6,12,18h: slope = -1740/180 = -9.667/h = -232/day.
+	// The last interval alone would give -320/day.
+	if got := ch.PerDay(); math.Abs(got-(-232)) > 1e-9 {
+		t.Errorf("PerDay() = %v, want -232", got)
+	}
+	// 820 remaining / 232 per day ≈ 3.53 days.
+	if got := ch.EstSelloutDays(); math.Abs(got-3.534) > 0.01 {
+		t.Errorf("EstSelloutDays() = %v, want ~3.53", got)
+	}
+	if got := ch.WindowText(); got != "4 updates, 18h" {
+		t.Errorf("WindowText() = %q, want \"4 updates, 18h\"", got)
+	}
+	if got, want := ch.Summary(), "▼ 80, ≈−232/day (4 updates, 18h), ≈4d to sell out"; got != want {
+		t.Errorf("Summary() = %q, want %q", got, want)
+	}
+}
+
+func TestChangeWindowRestock(t *testing.T) {
+	t0 := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	// Falling overall, but the latest interval is a restock.
+	ch := windowCoin(t0, 6*time.Hour, 1000, 900, 800, 850).Change()
+	if ch == nil {
+		t.Fatal("Change() = nil, want non-nil")
+	}
+	if ch.Direction() != "up" {
+		t.Errorf("Direction() = %q, want up (latest delta is +50)", ch.Direction())
+	}
+	// Slope = -1650/180 = -9.167/h = -220/day: the trend is still down.
+	if got := ch.RateText(); got != "≈−220/day" {
+		t.Errorf("RateText() = %q, want \"≈−220/day\"", got)
+	}
+}
+
+func TestChangeZeroSpan(t *testing.T) {
+	t0 := time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+	ch := windowCoin(t0, 0, 1000, 900, 800).Change()
+	if ch == nil {
+		t.Fatal("Change() = nil, want non-nil")
+	}
+	if ch.Rate != 0 || math.IsNaN(ch.Rate) {
+		t.Errorf("Rate = %v, want 0 when all snapshots share a timestamp", ch.Rate)
+	}
+	if got := ch.RateText(); got != "" {
+		t.Errorf("RateText() = %q, want empty", got)
+	}
+	if got := ch.WindowText(); got != "" {
+		t.Errorf("WindowText() = %q, want empty", got)
+	}
+	if got := ch.EstSelloutDays(); got != -1 {
+		t.Errorf("EstSelloutDays() = %v, want -1", got)
 	}
 }
 

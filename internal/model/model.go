@@ -223,8 +223,13 @@ func (s Snapshot) RemainingPercent() int {
 	return int(pct + 0.5)
 }
 
-// Coin is a tracked coin together with its two most recent snapshots (if any),
-// so movement since the previous scrape can be reported.
+// TrendWindow is how many of a coin's most recent snapshots the trend rate is
+// fitted over.
+const TrendWindow = 6
+
+// Coin is a tracked coin together with its most recent snapshots (if any), so
+// movement since the previous scrape and the trend over several scrapes can be
+// reported.
 type Coin struct {
 	SKU       string
 	Name      string
@@ -233,15 +238,25 @@ type Coin struct {
 	LastSeen  time.Time
 	Latest    *Snapshot
 	Previous  *Snapshot
+	// Recent holds up to TrendWindow of the most recent snapshots, oldest
+	// first. Latest and Previous are its last two entries.
+	Recent []Snapshot
 }
 
-// Change reports how a coin's stock moved between the previous scrape and the
-// latest one. Rates are normalised to a per-day basis because the interval
-// between scrapes is not fixed. Totals exclude unlimited sentinels, so a
-// backorder flipping to or from "unlimited" doesn't register as a ~1M swing.
+// Change reports how a coin's stock moved. The delta and the availability
+// transition compare the previous scrape with the latest one. The rate (and so
+// the sell-out estimate) is a least-squares fit over up to TrendWindow recent
+// snapshots, which damps a single noisy reading. Rates are normalised to a
+// per-day basis because the interval between scrapes is not fixed. Totals
+// exclude unlimited sentinels, so a backorder flipping to or from "unlimited"
+// doesn't register as a ~1M swing.
 func (c Coin) Change() *Change {
 	if c.Latest == nil || c.Previous == nil {
 		return nil
+	}
+	window := c.Recent
+	if len(window) < 2 {
+		window = []Snapshot{*c.Previous, *c.Latest}
 	}
 	return &Change{
 		Since:      c.Latest.CapturedAt.Sub(c.Previous.CapturedAt),
@@ -250,26 +265,63 @@ func (c Coin) Change() *Change {
 		Unlimited:  c.Latest.HasUnlimited(),
 		Prev:       c.Previous.Availability(),
 		Now:        c.Latest.Availability(),
+		Window:     len(window),
+		Span:       window[len(window)-1].CapturedAt.Sub(window[0].CapturedAt),
+		Rate:       trendRate(window),
 	}
 }
 
-// Change is the movement in available stock between two snapshots.
+// trendRate fits a least-squares line through the snapshots' CountedTotal
+// against time and returns its slope per day. It returns 0 for fewer than two
+// snapshots or when they all share one timestamp.
+func trendRate(snaps []Snapshot) float64 {
+	n := len(snaps)
+	if n < 2 {
+		return 0
+	}
+	t0 := snaps[0].CapturedAt
+	xs := make([]float64, n)
+	var xMean, yMean float64
+	for i, s := range snaps {
+		xs[i] = s.CapturedAt.Sub(t0).Hours()
+		xMean += xs[i]
+		yMean += float64(s.CountedTotal())
+	}
+	xMean /= float64(n)
+	yMean /= float64(n)
+	var sxy, sxx float64
+	for i, s := range snaps {
+		dx := xs[i] - xMean
+		sxy += dx * (float64(s.CountedTotal()) - yMean)
+		sxx += dx * dx
+	}
+	if sxx == 0 {
+		return 0
+	}
+	return sxy / sxx * 24
+}
+
+// Change is the movement in available stock: the delta between the latest two
+// snapshots and the trend rate over a window of recent ones.
 type Change struct {
-	Since      time.Duration // elapsed time between the two scrapes
+	Since      time.Duration // elapsed time between the previous and latest scrapes
 	TotalDelta int           // CountedTotal now minus previous (negative = stock fell)
 	NowTotal   int           // current CountedTotal
 	Unlimited  bool          // latest snapshot has an unlimited quantity, so it can't sell out
 	Prev       Availability  // availability at the previous scrape
 	Now        Availability  // availability at the latest scrape
+	Window     int           // number of snapshots the rate is fitted over
+	Span       time.Duration // time from the oldest to the latest snapshot in the window
+	Rate       float64       // least-squares slope of CountedTotal over the window, per day
 }
 
-// PerDay is the signed rate of change in available stock per 24 hours. It
-// returns 0 when the interval is unknown or zero.
+// PerDay is the signed trend rate of available stock per 24 hours, fitted over
+// the window. It is 0 when the window has no time span.
 func (c Change) PerDay() float64 {
-	if c.Since <= 0 {
+	if c.Span <= 0 {
 		return 0
 	}
-	return float64(c.TotalDelta) / c.Since.Hours() * 24
+	return c.Rate
 }
 
 // SoldPerDay is the rate at which stock is being consumed (positive when stock
@@ -281,8 +333,8 @@ func (c Change) SoldPerDay() float64 {
 	return 0
 }
 
-// EstSelloutDays projects how many days until stock reaches zero at the current
-// rate of decline, or -1 when stock is not declining, the interval is unknown,
+// EstSelloutDays projects how many days until stock reaches zero at the trend
+// rate of decline, or -1 when stock is not declining, the window has no span,
 // or some quantity is unlimited (so the coin can't sell out).
 func (c Change) EstSelloutDays() float64 {
 	if c.Unlimited {
@@ -322,17 +374,34 @@ func (c Change) DeltaText() string {
 	}
 }
 
-// RateText renders the per-day rate, e.g. "≈740/day", or "" when negligible or
-// the interval is unknown.
+// RateText renders the signed per-day trend rate, e.g. "≈−740/day" or
+// "≈+50/day", or "" when negligible or the window has no time span. It is
+// signed because the trend can run the other way to the latest delta (a
+// restock after a run of sales).
 func (c Change) RateText() string {
-	if c.Since <= 0 {
+	if c.Span <= 0 {
 		return ""
 	}
-	r := math.Abs(c.PerDay())
+	p := c.PerDay()
+	r := math.Abs(p)
 	if r < 0.5 {
 		return ""
 	}
-	return fmt.Sprintf("≈%d/day", int(r+0.5))
+	sign := "+"
+	if p < 0 {
+		sign = "−"
+	}
+	return fmt.Sprintf("≈%s%d/day", sign, int(r+0.5))
+}
+
+// WindowText describes the window the rate is fitted over, e.g.
+// "6 updates, 18h". It is "" for a two-snapshot window, where the rate is just
+// the rate since the last check.
+func (c Change) WindowText() string {
+	if c.Window < 3 || c.Span <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d updates, %s", c.Window, durationText(c.Span))
 }
 
 // SelloutText renders the projected time to sell out, or "" if not declining.
@@ -353,12 +422,22 @@ func (c Change) SinceText() string {
 	if c.Since <= 0 {
 		return ""
 	}
-	if h := c.Since.Hours(); h < 1 {
+	if c.Since < time.Hour {
 		return "under 1h"
-	} else if h < 48 {
-		return fmt.Sprintf("over %dh", int(h))
-	} else {
-		return fmt.Sprintf("over %dd", int(h/24))
+	}
+	return "over " + durationText(c.Since)
+}
+
+// durationText renders a duration coarsely: "under 1h", "5h", or "3d" (from
+// 48h up).
+func durationText(d time.Duration) string {
+	switch h := d.Hours(); {
+	case h < 1:
+		return "under 1h"
+	case h < 48:
+		return fmt.Sprintf("%dh", int(h))
+	default:
+		return fmt.Sprintf("%dd", int(h/24))
 	}
 }
 
@@ -366,6 +445,9 @@ func (c Change) SinceText() string {
 func (c Change) Summary() string {
 	parts := []string{c.DeltaText()}
 	if r := c.RateText(); r != "" {
+		if w := c.WindowText(); w != "" {
+			r += " (" + w + ")"
+		}
 		parts = append(parts, r)
 	}
 	if s := c.SelloutText(); s != "" {

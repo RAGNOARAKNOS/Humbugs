@@ -41,10 +41,15 @@
   <p>
     <strong>Since last check{{ with .SinceText }} ({{ . }}){{ end }}:</strong>
     <span class="trend {{ .Direction }}">{{ .DeltaText }}</span>
-    {{ with .RateText }} · {{ . }}{{ end }}
-    {{ with .SelloutText }} · {{ . }}{{ end }}
     {{ if .AvailabilityChanged }} · {{ statusLabel .Prev }} → {{ statusLabel .Now }}{{ end }}
   </p>
+  {{ with .RateText }}
+  <p>
+    <strong>Trend{{ with $.Coin.Change.WindowText }} over {{ . }}{{ end }}:</strong>
+    {{ . }}
+    {{ with $.Coin.Change.SelloutText }} · {{ . }}{{ end }}
+  </p>
+  {{ end }}
   {{ end }}
   {{ with .Coin.Latest }}{{ if .HasUnlimited }}
   <p class="muted">Some quantities are unlimited (the Mint reports 999,999). They're left off the chart and out of the total.</p>
