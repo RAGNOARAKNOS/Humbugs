@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manage coins — Humbugs</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 960px; color: #1a1a1a; }
+    h1 { font-weight: 600; }
+    h2 { font-size: 1.1rem; margin-top: 2rem; }
+    a { color: #1a5276; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid #e2e2e2; }
+    th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: #666; }
+    td.url { font-size: 0.85rem; overflow-wrap: anywhere; }
+    .muted { color: #888; }
+    .notice { color: #1e8449; font-weight: 600; }
+    .error { color: #922b21; font-weight: 600; overflow-wrap: anywhere; }
+    .add { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; }
+    .add label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; color: #555; }
+    .add .grow { flex: 1 1 22rem; }
+    input { padding: 0.45rem 0.6rem; border: 1px solid #bbb; border-radius: 0.35rem; font: inherit; }
+    button { padding: 0.45rem 0.9rem; border: 0; border-radius: 0.35rem; background: #1a5276; color: #fff; font: inherit; cursor: pointer; }
+    button.danger { background: #922b21; }
+  </style>
+</head>
+<body>
+  <p><a href="/">&larr; All coins</a></p>
+  <h1>Manage coins</h1>
+  <p class="muted">The Royal Mint pages listed in <code>{{ .Path }}</code>. You can also edit that file by hand.</p>
+  {{ with .Notice }}<p class="notice" role="status">{{ . }}</p>{{ end }}
+  {{ with .Error }}<p class="error" role="alert">{{ . }}</p>{{ end }}
+  {{ if .AllowEdit }}
+  <h2>Add a coin</h2>
+  <form class="add" method="post" action="{{ .Base }}add">
+    <label class="grow">Royal Mint product page URL
+      <input type="url" name="url" value="{{ .URL }}" required placeholder="https://www.royalmint.com/shop/...">
+    </label>
+    <label>Name (optional)
+      <input type="text" name="name" value="{{ .Name }}" maxlength="120" placeholder="Taken from the page">
+    </label>
+    <button>Add</button>
+  </form>
+  {{ else }}
+  <p>Editing is off. Start Humbugs with <code>serve --allow-edit</code> to add and remove coins here.</p>
+  {{ end }}
+  <h2>Tracked coins ({{ len .Coins }})</h2>
+  {{ if .Coins }}
+  <table>
+    <thead><tr><th>Name</th><th>URL</th>{{ if .AllowEdit }}<th></th>{{ end }}</tr></thead>
+    <tbody>
+      {{ range .Coins }}
+      <tr>
+        <td>{{ with .Name }}{{ . }}{{ else }}<span class="muted">(name from page)</span>{{ end }}</td>
+        <td class="url"><a href="{{ .URL }}" target="_blank" rel="noopener">{{ .URL }}</a></td>
+        {{ if $.AllowEdit }}
+        <td>
+          <form method="post" action="{{ $.Base }}remove" onsubmit="return confirm('Stop tracking this coin? Its history is kept.')">
+            <input type="hidden" name="url" value="{{ .URL }}">
+            <button class="danger">Remove</button>
+          </form>
+        </td>
+        {{ end }}
+      </tr>
+      {{ end }}
+    </tbody>
+  </table>
+  {{ else }}
+  <p class="muted">No coins listed.</p>
+  {{ end }}
+</body>
+</html>

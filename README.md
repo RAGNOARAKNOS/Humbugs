@@ -63,7 +63,45 @@ humbugs serve    # dashboard at http://localhost:8080
 ```
 
 Common flags: `--config coins.yaml`, `--db humbugs.db`, and (serve)
-`--port 8080` / `--addr :8080`.
+`--port 8080` / `--addr :8080` / `--allow-edit`.
+
+## Manage coins from the dashboard
+
+`coins.yaml` is the only list of tracked coins. You can edit it by hand, or let
+the dashboard edit it for you:
+
+```sh
+humbugs serve --allow-edit   # then open http://localhost:8080/manage
+```
+
+- **Adding** a coin takes effect at the next `humbugs scrape`. Until then the
+  dashboard shows it as "awaiting first scrape".
+- **Removing** a coin stops it being scraped. Its history is kept, and the
+  dashboard marks it "no longer tracked".
+- Your comments in `coins.yaml` are kept, though blank lines may move.
+- Point `serve` and `scrape` at the same file with `--config`.
+
+Editing is off by default because there is no login: with `--allow-edit`, anyone
+who can reach the dashboard can change the list. Add `--addr 127.0.0.1:8080` to
+accept connections from your own machine only. Behind a reverse proxy, pass the
+original `Host` header through, or the cross-site check may refuse edits.
+
+### With Docker Compose
+
+`docker-compose.yml` mounts `coins.yaml` read-only, so web edits fail there with
+a "not writable" message. To allow them, keep the list in the data volume:
+
+1. Copy your current list into the volume, owned by the container's user. Check
+   the volume's name with `docker volume ls`; it starts with the project folder.
+
+   ```sh
+   docker run --rm -v humbugs_humbugs-data:/data -v "$PWD/coins.yaml:/seed.yaml:ro" alpine \
+     sh -c 'cp /seed.yaml /data/coins.yaml && chown 65532:65532 /data/coins.yaml'
+   ```
+
+2. In `docker-compose.yml`, delete the `./coins.yaml:/data/coins.yaml:ro` line
+   and set `command: ["serve", "--addr", ":8080", "--allow-edit"]`.
+3. Run `docker compose up -d`.
 
 ## Choosing a port
 

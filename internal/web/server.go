@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ragnoaraknos/Humbugs/internal/config"
 	"github.com/ragnoaraknos/Humbugs/internal/model"
 	"github.com/ragnoaraknos/Humbugs/internal/store"
 )
@@ -19,14 +20,17 @@ import (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-// Server renders the dashboard from a store.
+// Server renders the dashboard from a store and the configured coin list.
 type Server struct {
-	store *store.Store
-	tmpl  *template.Template
+	store     *store.Store
+	coins     *config.Editor
+	allowEdit bool
+	tmpl      *template.Template
 }
 
-// NewServer parses the embedded templates and returns a dashboard server.
-func NewServer(st *store.Store) (*Server, error) {
+// NewServer parses the embedded templates and returns a dashboard server. The
+// coin list can be changed from the web only if allowEdit is set.
+func NewServer(st *store.Store, coins *config.Editor, allowEdit bool) (*Server, error) {
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"statusLabel": statusLabel,
 		"barClass":    barClass,
@@ -35,7 +39,7 @@ func NewServer(st *store.Store) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
-	return &Server{store: st, tmpl: tmpl}, nil
+	return &Server{store: st, coins: coins, allowEdit: allowEdit, tmpl: tmpl}, nil
 }
 
 func statusLabel(a model.Availability) string {
@@ -71,7 +75,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/coin/", s.handleCoin)
 	mux.HandleFunc("/api/coin/", s.handleAPIHistory)
-	return mux
+	mux.HandleFunc("GET /manage", s.handleManage)
+	if !s.allowEdit {
+		return mux
+	}
+	mux.HandleFunc("POST /manage/add", s.handleAdd)
+	mux.HandleFunc("POST /manage/remove", s.handleRemove)
+	// Stops other websites submitting these forms through a visitor's browser.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +96,21 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sortByActionability(coins)
-	s.render(w, "index.html", map[string]any{"Coins": coins})
+	tr := s.tracking()
+	rows, pending := tr.split(coins)
+	tracked := len(pending)
+	for _, row := range rows {
+		if !row.Untracked {
+			tracked++
+		}
+	}
+	s.render(w, "index.html", map[string]any{
+		"Coins":       rows,
+		"Pending":     pending,
+		"Tracked":     tracked,
+		"AllowEdit":   s.allowEdit,
+		"ConfigError": tr.err,
+	})
 }
 
 func (s *Server) handleCoin(w http.ResponseWriter, r *http.Request) {
@@ -100,8 +125,9 @@ func (s *Server) handleCoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, "coin.html", map[string]any{
-		"Coin":    coin,
-		"APIPath": "/api/coin/" + sku + "/history",
+		"Coin":      coin,
+		"Untracked": s.tracking().untracked(*coin),
+		"APIPath":   "/api/coin/" + sku + "/history",
 	})
 }
 

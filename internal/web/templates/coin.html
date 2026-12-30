@@ -26,6 +26,7 @@
   <p><a href="/">&larr; All coins</a></p>
   <h1>{{ .Coin.Name }}</h1>
   <p class="muted">SKU {{ .Coin.SKU }} · <a href="{{ .Coin.URL }}" target="_blank" rel="noopener">view on Royal Mint</a></p>
+  {{ if .Untracked }}<p class="muted">No longer tracked: this coin isn't in the coin list, so these figures have stopped updating.</p>{{ end }}
   {{ with .Coin.Latest }}
   <p>
     <span class="badge {{ .Availability }}">{{ statusLabel .Availability }}</span>

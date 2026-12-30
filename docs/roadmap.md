@@ -53,18 +53,17 @@ refresh the data on a schedule. Options worth offering:
 Either way the polite `politeDelay` between fetches should be preserved.
 
 ## Managing removed / stale coins
-Removing a coin from `coins.yaml` currently just stops it being scraped — its
-`coins` row and history remain, and it keeps showing on the dashboard and in
-`humbugs list` with a "Last checked" time that no longer advances. This retains
-history (often desirable) but offers no explicit control. Two complementary
-additions:
+Removing a coin, by hand or on the `/manage` page, just stops it being scraped.
+Its `coins` row and history remain: the dashboard marks it "no longer tracked",
+and `humbugs list` shows a "Last checked" time that no longer advances. This
+retains history (often desirable) but offers no way to delete it. Two
+complementary additions:
 
 - **`humbugs remove <sku>`** — a command to permanently delete a coin and its
   snapshots from the database (the manual equivalent today is two `DELETE`
   statements against the `coins` and `snapshots` tables).
 - **`humbugs list --stale`** (and/or a dashboard indicator) — flag coins not
-  seen in the last N hours, so entries dropped from the config or pages that
-  stopped resolving are easy to spot. `Coin.LastSeen` already provides the
+  seen in the last N hours, so pages that stopped resolving are easy to spot. `Coin.LastSeen` already provides the
   signal.
 
 ## Collective multi-contributor deployment
