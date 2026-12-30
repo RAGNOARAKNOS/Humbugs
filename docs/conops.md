@@ -36,7 +36,8 @@ Constraints and policies:
 
 ## Clear statement of responsibilities and authorities delegated
 
-- The collector is responsible for the list of tracked coins (`coins.yaml`), for
+- The collector is responsible for the list of tracked coins (`coins.yaml`,
+  edited by hand or through the dashboard when `--allow-edit` is on), for
   scheduling scrapes, and for any buying decisions made from the data.
 - Humbugs is responsible only for faithfully capturing, storing, and presenting
   the stock figures it reads; it does not buy, alert externally, or act on the

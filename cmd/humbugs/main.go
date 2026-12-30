@@ -3,7 +3,8 @@
 // Usage:
 //
 //	humbugs scrape [--config coins.yaml] [--db humbugs.db]          one-shot scrape pass
-//	humbugs serve  [--db humbugs.db] [--port 8080 | --addr :8080]   dashboard web server
+//	humbugs serve  [--config coins.yaml] [--db humbugs.db]
+//	               [--port 8080 | --addr :8080] [--allow-edit]      dashboard web server
 //	humbugs list   [--db humbugs.db]                                print tracked coins
 package main
 
@@ -60,9 +61,11 @@ func usage() {
 
 Usage:
   humbugs scrape [--config coins.yaml] [--db humbugs.db]   one-shot scrape pass
-  humbugs serve  [--db humbugs.db] [--port 8080 | --addr :8080]   dashboard web server
+  humbugs serve  [--config coins.yaml] [--db humbugs.db]
+                 [--port 8080 | --addr :8080] [--allow-edit]   dashboard web server
   humbugs list   [--db humbugs.db]                         print tracked coins
 
+With --allow-edit, anyone who can reach the dashboard can add and remove coins.
 The dashboard port can also be set via the $HUMBUGS_ADDR environment variable.
 `)
 }
@@ -142,6 +145,8 @@ func snapshotFrom(res *royalmint.Result, at time.Time) model.Snapshot {
 
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	cfgPath := fs.String("config", "coins.yaml", "path to coins config")
+	allowEdit := fs.Bool("allow-edit", false, "let anyone who can reach the dashboard add and remove coins")
 	dbPath := fs.String("db", "humbugs.db", "path to SQLite database")
 	addr := fs.String("addr", envOr("HUMBUGS_ADDR", ":8080"), "listen address (host:port); default from $HUMBUGS_ADDR")
 	port := fs.Int("port", 0, "listen port (shorthand for --addr :PORT; overrides --addr)")
@@ -161,11 +166,14 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 
-	srv, err := web.NewServer(st)
+	srv, err := web.NewServer(st, config.NewEditor(*cfgPath), *allowEdit)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Humbugs dashboard listening on http://localhost%s\n", listen)
+	if *allowEdit {
+		fmt.Printf("Editing is on: /manage changes %s\n", *cfgPath)
+	}
 	return http.ListenAndServe(listen, srv.Handler())
 }
 

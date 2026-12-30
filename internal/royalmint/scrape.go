@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/ragnoaraknos/Humbugs/internal/model"
@@ -18,6 +20,24 @@ import (
 
 // userAgent identifies Humbugs politely rather than masquerading as a browser.
 const userAgent = "Humbugs/0.1 (+https://github.com/ragnoaraknos/Humbugs) coin stock tracker"
+
+// CheckURL reports whether rawURL looks like a Royal Mint product page. It is for
+// URLs submitted over the web, so that nobody can point the scraper elsewhere.
+func CheckURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || strings.ContainsFunc(rawURL, unicode.IsSpace) {
+		return fmt.Errorf("that isn't a valid URL")
+	}
+	host := strings.ToLower(u.Host) // includes any port, so only the default passes
+	if u.Scheme != "https" || u.User != nil ||
+		(host != "royalmint.com" && !strings.HasSuffix(host, ".royalmint.com")) {
+		return fmt.Errorf("that isn't a Royal Mint page: the URL must start with https://www.royalmint.com/")
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		return fmt.Errorf("paste the full URL of one coin's product page")
+	}
+	return nil
+}
 
 // Client fetches and parses Royal Mint product pages.
 type Client struct {
